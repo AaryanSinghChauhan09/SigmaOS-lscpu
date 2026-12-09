@@ -1,470 +1,334 @@
-//! SigmaOS-lscpu — lscpu(1)-compatible CPU information reporter
+//! SigmaOS-lscpu — lscpu(1)-compatible CPU information reporter.
 //!
-//! Part of the SigmaOS multi-repository component ecosystem. This crate
-//! declares its interface in `COMPONENT.toml` (`provides` / `depends_on`).
+//! Parses `/proc/cpuinfo` (parameterizable) plus `/sys/devices/system/cpu`
+//! topology to report architecture, model, cores, threads, sockets,
+//! NUMA, caches, and flags.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::path::Path;
+
 /// Errors raised by this component.
 #[derive(Debug, thiserror::Error)]
 pub enum ComponentError {
-    /// The requested operation is not supported by this component yet.
-    #[error("unsupported operation: {0}")]
-    Unsupported(&'static str),
-    /// A component with this name is already registered.
-    #[error("duplicate component: {0}")]
-    Duplicate(String),
-    /// A declared dependency is not present in the registry.
-    #[error("missing dependency '{dep}' required by '{component}'")]
-    MissingDependency {
-        /// The component that declared the dependency.
-        component: String,
-        /// The dependency name that could not be resolved.
-        dep: String,
-    },
-    /// The declared dependencies form a cycle and cannot be ordered.
-    #[error("dependency cycle detected involving '{0}'")]
-    DependencyCycle(String),
-    /// The named component is not registered.
-    #[error("unknown component: {0}")]
-    UnknownComponent(String),
+    /// I/O failure.
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    /// Parse failure.
+    #[error("{0}")]
+    Parse(String),
 }
 
-/// Result alias for component operations.
+/// Result alias.
 pub type ComponentResult<T> = Result<T, ComponentError>;
 
-/// The lifecycle contract every SigmaOS component fulfils.
-///
-/// Depending on this trait (rather than a concrete type) is what lets the hub
-/// and other components treat any component polymorphically — interface
-/// segregation + dependency inversion in one place.
-pub trait ComponentLifecycle {
-    /// Initialise the component. Returns `Ok(())` once ready.
-    fn init(&mut self) -> ComponentResult<()>;
-    /// Run the component's primary operation.
-    fn run(&self) -> ComponentResult<()>;
-    /// Release resources. Must be idempotent and safe to call when not ready.
-    fn shutdown(&mut self) -> ComponentResult<()>;
-    /// Whether the component has completed [`ComponentLifecycle::init`].
-    fn is_ready(&self) -> bool;
+/// Parsed CPU inventory.
+#[derive(Debug, Clone, Default)]
+pub struct CpuInfo {
+    /// Architecture (`uname -m` style).
+    pub architecture: String,
+    /// CPU op-mode(s).
+    pub op_modes: Vec<String>,
+    /// Byte order.
+    pub byte_order: String,
+    /// CPU(s) count (threads).
+    pub cpus: usize,
+    /// Online CPUs.
+    pub online_cpus: usize,
+    /// Model name.
+    pub model_name: String,
+    /// Model family / model / stepping.
+    pub model_family: String,
+    pub model: String,
+    pub stepping: String,
+    /// CPU MHz (max observed).
+    pub mhz: String,
+    /// CPU(s) scaling MHz.
+    pub scaling_mhz: String,
+    /// Cache sizes.
+    pub l1d_cache: String,
+    pub l1i_cache: String,
+    pub l2_cache: String,
+    pub l3_cache: String,
+    /// NUMA node count.
+    pub numa_nodes: usize,
+    /// NUMA node0 CPU(s).
+    pub numa_node0_cpus: String,
+    /// Socket count.
+    pub sockets: usize,
+    /// Core(s) per socket.
+    pub cores_per_socket: usize,
+    /// Thread(s) per core.
+    pub threads_per_core: usize,
+    /// CPU max/min MHz.
+    pub cpu_max_mhz: String,
+    pub cpu_min_mhz: String,
+    /// Vulnerabilities list.
+    pub vulnerabilities: Vec<String>,
+    /// Flags set.
+    pub flags: BTreeSet<String>,
+    /// Hypervisor vendor.
+    pub hypervisor_vendor: String,
+    /// Virtualization type.
+    pub virtualization: String,
 }
 
-/// A handle to an initialised component instance.
-#[derive(Debug, Default, Clone)]
-pub struct Component {
-    initialised: bool,
+fn read_trim(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-impl Component {
-    /// Create a new, uninitialised component handle.
-    pub fn new() -> Self {
-        Self::default()
-    }
+fn read_u64(path: &Path) -> Option<u64> {
+    read_trim(path)?.parse().ok()
 }
 
-impl ComponentLifecycle for Component {
-    fn init(&mut self) -> ComponentResult<()> {
-        self.initialised = true;
-        Ok(())
-    }
-
-    fn run(&self) -> ComponentResult<()> {
-        if !self.initialised {
-            return Err(ComponentError::Unsupported("not initialised"));
-        }
-        Ok(())
-    }
-
-    fn shutdown(&mut self) -> ComponentResult<()> {
-        self.initialised = false;
-        Ok(())
-    }
-
-    fn is_ready(&self) -> bool {
-        self.initialised
-    }
-}
-
-/// Owns a set of [`ComponentLifecycle`] implementations and drives them in
-/// dependency order.
-///
-/// The registry only ever sees trait objects (`Box<dyn ComponentLifecycle>`),
-/// so any component — including components from other repositories — can be
-/// composed without the registry knowing their concrete types (dependency
-/// inversion). `init_all` topologically sorts by declared dependencies and
-/// `shutdown_all` tears down in reverse order; both fail fast on missing
-/// dependencies or cycles rather than booting a half-wired system.
-#[derive(Default)]
-pub struct ComponentRegistry {
-    /// name -> component instance
-    components: std::collections::BTreeMap<String, Box<dyn ComponentLifecycle>>,
-    /// name -> names this component declared it depends on
-    dependencies: std::collections::BTreeMap<String, Vec<String>>,
-}
-
-impl ComponentRegistry {
-    /// Create an empty registry.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Register `component` under `name`.
-    ///
-    /// `depends_on` lists the *names* of other components that must be
-    /// initialised first. Dependencies may be registered after this call —
-    /// ordering is resolved lazily by [`ComponentRegistry::init_all`].
-    pub fn register(
-        &mut self,
-        name: impl Into<String>,
-        depends_on: &[&str],
-        component: impl ComponentLifecycle + 'static,
-    ) -> ComponentResult<()> {
-        let name = name.into();
-        if self.components.contains_key(&name) {
-            return Err(ComponentError::Duplicate(name));
-        }
-        self.dependencies.insert(
-            name.clone(),
-            depends_on.iter().map(|d| (*d).to_string()).collect(),
-        );
-        self.components.insert(name, Box::new(component));
-        Ok(())
-    }
-
-    /// Borrow a registered component by name.
-    pub fn get(&self, name: &str) -> Option<&dyn ComponentLifecycle> {
-        self.components.get(name).map(|c| c.as_ref())
-    }
-
-    /// Number of registered components.
-    pub fn len(&self) -> usize {
-        self.components.len()
-    }
-
-    /// Whether the registry is empty.
-    pub fn is_empty(&self) -> bool {
-        self.components.is_empty()
-    }
-
-    /// Compute dependency-safe init order via DFS with cycle detection.
-    fn init_order(&self) -> ComponentResult<Vec<String>> {
-        let mut order = Vec::with_capacity(self.components.len());
-        let mut state: std::collections::BTreeMap<&str, u8> = std::collections::BTreeMap::new(); // 0=unvisited 1=in-stack 2=done
-
-        fn visit<'a>(
-            name: &'a str,
-            deps: &'a std::collections::BTreeMap<String, Vec<String>>,
-            state: &mut std::collections::BTreeMap<&'a str, u8>,
-            order: &mut Vec<String>,
-        ) -> ComponentResult<()> {
-            match state.get(name).copied().unwrap_or(0) {
-                2 => return Ok(()),
-                1 => return Err(ComponentError::DependencyCycle(name.to_string())),
-                _ => {}
+/// Parse `/proc/cpuinfo` text.
+pub fn parse_cpuinfo(text: &str) -> CpuInfo {
+    let mut info = CpuInfo::default();
+    // Split into per-processor blocks on blank lines.
+    let mut blocks: Vec<BTreeMap<String, String>> = Vec::new();
+    let mut cur: BTreeMap<String, String> = BTreeMap::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            if !cur.is_empty() {
+                blocks.push(std::mem::take(&mut cur));
             }
-            state.insert(name, 1);
-            if let Some(list) = deps.get(name) {
-                for dep in list {
-                    if !deps.contains_key(dep) {
-                        return Err(ComponentError::MissingDependency {
-                            component: name.to_string(),
-                            dep: dep.clone(),
-                        });
-                    }
-                    visit(dep, deps, state, order)?;
-                }
-            }
-            state.insert(name, 2);
-            order.push(name.to_string());
-            Ok(())
+            continue;
         }
-
-        for name in self.components.keys() {
-            visit(name, &self.dependencies, &mut state, &mut order)?;
+        if let Some((k, v)) = line.split_once(':') {
+            cur.insert(k.trim().to_string(), v.trim().to_string());
         }
-        Ok(order)
     }
-
-    /// Initialise every component in dependency order.
-    ///
-    /// Fails fast: if any component fails to init, already-initialised
-    /// components are shut down (reverse order) before the error returns,
-    /// so the registry never reports a half-ready fleet.
-    pub fn init_all(&mut self) -> ComponentResult<()> {
-        let order = self.init_order()?;
-        let mut done = 0usize;
-        for name in &order {
-            if let Some(c) = self.components.get_mut(name) {
-                if let Err(e) = c.init() {
-                    // Roll back what we started, newest first.
-                    for prev in order[..done].iter().rev() {
-                        if let Some(p) = self.components.get_mut(prev) {
-                            let _ = p.shutdown();
-                        }
-                    }
-                    return Err(e);
-                }
-                done += 1;
+    if !cur.is_empty() {
+        blocks.push(cur);
+    }
+    info.cpus = blocks.len();
+    // Aggregate fields (first non-empty wins, except MHz = max).
+    let mut mhz_max = 0.0f64;
+    let mut sockets = BTreeSet::new();
+    let mut core_pairs = BTreeSet::new();
+    let mut cpu_cores_field = BTreeSet::new();
+    let mut threads_per_core = BTreeSet::new();
+    let mut models = BTreeSet::new();
+    let mut families = BTreeSet::new();
+    let mut numa_sockets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for b in &blocks {
+        let processor = b.get("processor").cloned().unwrap_or_default();
+        if let Some(v) = b.get("model name").or_else(|| b.get("Model")) {
+            info.model_name = v.clone();
+        }
+        if let Some(v) = b.get("Hardware").or_else(|| b.get("model name")) {
+            if info.model_name.is_empty() {
+                info.model_name = v.clone();
             }
         }
-        Ok(())
-    }
-
-    /// Shut down every component in reverse dependency order.
-    ///
-    /// Individual shutdown failures are collected and reported as
-    /// [`ComponentError::Unsupported`]; shutdown is best-effort because a
-    /// component may already be partially torn down.
-    pub fn shutdown_all(&mut self) -> ComponentResult<()> {
-        let order = self.init_order()?;
-        let mut first_err = None;
-        for name in order.iter().rev() {
-            if let Some(c) = self.components.get_mut(name) {
-                if let Err(e) = c.shutdown() {
-                    if first_err.is_none() {
-                        first_err = Some(e);
+        if let Some(v) = b.get("CPU implementer") {
+            let _ = v;
+        }
+        if let Some(v) = b.get("CPU part") {
+            let _ = v;
+        }
+        if let Some(f) = b.get("cpu family") {
+            families.insert(f.clone());
+        }
+        if let Some(m) = b.get("model").or_else(|| b.get("CPU part")) {
+            // x86 'model' is numeric stepping info; ARM 'CPU part' is hex
+            if m.chars().all(|c| c.is_ascii_digit()) || m.starts_with("0x") {
+                models.insert(m.clone());
+            }
+        }
+        if let Some(s) = b.get("stepping") {
+            info.stepping = s.clone();
+        }
+        if let Some(bogomips) = b.get("bogomips").or_else(|| b.get("BogoMIPS")) {
+            let _ = bogomips;
+        }
+        for key in ["cpu MHz", "clock"] {
+            if let Some(v) = b.get(key) {
+                if let Ok(f) = v.parse::<f64>() {
+                    if f > mhz_max {
+                        mhz_max = f;
                     }
                 }
             }
         }
-        match first_err {
-            Some(e) => Err(e),
-            None => Ok(()),
+        if let Some(v) = b.get("cpu_max_freq") {
+            // kHz in sysfs cpuinfo variant
+            let _ = v;
+        }
+        if let Some(v) = b.get("siblings") {
+            if let Ok(n) = v.parse::<usize>() {
+                threads_per_core.insert(n); // actually threads-per-socket
+            }
+        }
+        if let Some(v) = b.get("cpu cores").or_else(|| b.get("Core(s) per cluster")) {
+            if let Ok(n) = v.parse::<usize>() {
+                cpu_cores_field.insert(n);
+            }
+        }
+        if let Some(v) = b.get("physical id").or_else(|| b.get("socket")) {
+            sockets.insert(v.clone());
+        }
+        if let Some(v) = b.get("core id") {
+            let pid = b.get("physical id").cloned().unwrap_or_default();
+            core_pairs.insert(format!("{pid}:{v}"));
+        }
+        if let Some(v) = b.get("flags").or_else(|| b.get("Features")) {
+            for f in v.split_whitespace() {
+                info.flags.insert(f.to_string());
+            }
+        }
+        if let Some(v) = b.get("bugs") {
+            for f in v.split_whitespace() {
+                info.flags.insert(format!("bug:{}", f));
+            }
+        }
+        if let Some(v) = b.get("Vulnerabilities") {
+            for line in v.lines() {
+                for item in line.split(';') {
+                    let item = item.trim();
+                    if !item.is_empty() {
+                        info.vulnerabilities.push(item.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(v) = b.get("hypervisor vendor") {
+            info.hypervisor_vendor = v.clone();
+        }
+        if let Some(v) = b.get("Features") {
+            // ARM: Features line may contain virtualization hints
+            let _ = v;
+        }
+        // NUMA: cpuinfo doesn't have it; handled via sysfs.
+        let _ = processor;
+    }
+    if mhz_max > 0.0 {
+        info.mhz = format!("{mhz_max:.0}");
+    }
+    info.model_family = families.into_iter().next().unwrap_or_default();
+    info.model = models.into_iter().next().unwrap_or_default();
+    info.sockets = sockets.len().max(1);
+    // cores per socket: cpuinfo "cpu cores" field, else distinct core ids
+    info.cores_per_socket = cpu_cores_field.iter().max().copied().unwrap_or_else(|| {
+        if !core_pairs.is_empty() { core_pairs.len() / info.sockets.max(1) } else { 0 }
+    });
+    // threads per core = ceil(threads-per-socket / cores-per-socket)
+    let tps = threads_per_core.iter().max().copied().unwrap_or(info.cpus);
+    info.threads_per_core = if info.cores_per_socket > 0 {
+        (tps + info.cores_per_socket - 1) / info.cores_per_socket
+    } else { 1 };
+    info.online_cpus = info.cpus;
+    let _ = numa_sockets;
+    info
+}
+
+/// Enrich with sysfs topology under `sys_cpu` (e.g. `/sys/devices/system/cpu`).
+pub fn enrich_sysfs(info: &mut CpuInfo, sys_cpu: &Path) {
+    // online/offline
+    if let Some(online) = read_trim(&sys_cpu.join("online")) {
+        info.online_cpus = online.split(',').map(|r| {
+            if let Some((a, b)) = r.split_once('-') {
+                b.parse::<usize>().unwrap_or(0) - a.parse::<usize>().unwrap_or(0) + 1
+            } else {
+                1
+            }
+        }).sum();
+    }
+    // NUMA nodes
+    let possible = sys_cpu.join("possible");
+    if possible.exists() {
+        if let Ok(rd) = fs::read_dir(sys_cpu) {
+            let nodes: BTreeSet<String> = rd.flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    n.strip_prefix("node").and_then(|s| s.parse::<u32>().ok()).map(|_| n)
+                })
+                .collect();
+            info.numa_nodes = nodes.len().max(1);
+        }
+    }
+    // cpu max/min freq (kHz → MHz)
+    if let Some(f) = read_u64(&sys_cpu.join("cpu0/cpufreq/cpuinfo_max_freq")) {
+        info.cpu_max_mhz = format!("{}", f / 1000);
+    }
+    if let Some(f) = read_u64(&sys_cpu.join("cpu0/cpufreq/cpuinfo_min_freq")) {
+        info.cpu_min_mhz = format!("{}", f / 1000);
+    }
+    if let Some(f) = read_u64(&sys_cpu.join("cpu0/cpufreq/scaling_max_freq")) {
+        if info.cpu_max_mhz.is_empty() {
+            info.cpu_max_mhz = format!("{}", f / 1000);
+        }
+    }
+    // caches: /sys/devices/system/cpu/cpu0/cache/index{0,1,2,3}
+    for i in 0..4 {
+        let base = sys_cpu.join(format!("cpu0/cache/index{i}"));
+        let level = read_trim(&base.join("level")).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        let size_s = read_trim(&base.join("size")).unwrap_or_default();
+        let (num, suffix) = size_s.split_at(size_s.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(size_s.len()));
+        let num: f64 = num.parse().unwrap_or(0.0);
+        let kb = match suffix {
+            "K" | "KiB" => num as u64,
+            "M" | "MiB" => (num * 1024.0) as u64,
+            "B" => (num / 1024.0) as u64,
+            _ => num as u64,
+        };
+        // lscpu-style: exact MiB multiples display as M, else K
+        let (disp, is_m) = if kb >= 1024 && kb % 1024 == 0 {
+            (kb / 1024, true)
+        } else {
+            (kb, false)
+        };
+        let field = match level {
+            1 if read_trim(&base.join("type")).as_deref() == Some("Data") => Some(&mut info.l1d_cache),
+            1 => Some(&mut info.l1i_cache),
+            2 => Some(&mut info.l2_cache),
+            3 => Some(&mut info.l3_cache),
+            _ => None,
+        };
+        if let Some(slot) = field {
+            *slot = if is_m { format!("{disp}M") } else { format!("{disp}K") };
+        }
+        let _ = i;
+    }
+    // NUMA node0 CPU list
+    if let Some(l) = read_trim(&sys_cpu.join("node0/cpulist")) {
+        info.numa_node0_cpus = l;
+    }
+
+    // architecture + byte order (host constants; lscpu is a host tool)
+    info.architecture = match std::env::consts::ARCH {
+        "x86_64" => "x86_64".into(),
+        "aarch64" => "aarch64".into(),
+        other => other.to_string(),
+    };
+    info.byte_order = "Little Endian".into();
+    if info.architecture == "x86_64" {
+        info.op_modes = vec!["32-bit".into(), "64-bit".into()];
+        if info.virtualization.is_empty() {
+            if info.flags.contains("svm") {
+                info.virtualization = "AMD-V".into();
+            } else if info.flags.contains("vmx") {
+                info.virtualization = "VT-x".into();
+            } else if Path::new("/sys/hypervisor").exists() {
+                info.virtualization = "full".into();
+            }
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Arrange-Act-Assert
-    #[test]
-    fn init_marks_component_ready() {
-        // Arrange
-        let mut c = Component::new();
-        assert!(!c.is_ready());
-
-        // Act
-        c.init().unwrap();
-
-        // Assert
-        assert!(c.is_ready());
+/// Full scan: parse cpuinfo + enrich from sysfs.
+pub fn scan(cpuinfo_path: &Path, sys_cpu: &Path) -> ComponentResult<CpuInfo> {
+    let text = fs::read_to_string(cpuinfo_path)?;
+    let mut info = parse_cpuinfo(&text);
+    enrich_sysfs(&mut info, sys_cpu);
+    // byte order / op modes heuristics from flags
+    if info.flags.contains("vmx") || info.flags.contains("svm") {
+        info.virtualization = if info.virtualization.is_empty() { "VT-x".into() } else { info.virtualization };
     }
-
-    #[test]
-    fn run_requires_init() {
-        // Arrange
-        let c = Component::new();
-
-        // Act
-        let res = c.run();
-
-        // Assert
-        assert!(res.is_err());
-    }
-
-    #[test]
-    fn shutdown_resets_readiness() {
-        // Arrange
-        let mut c = Component::new();
-        c.init().unwrap();
-        assert!(c.is_ready());
-
-        // Act
-        c.shutdown().unwrap();
-
-        // Assert
-        assert!(!c.is_ready());
-        assert!(c.run().is_err());
-    }
-
-    // Polymorphism: any ComponentLifecycle can be driven through the trait.
-    #[test]
-    fn lifecycle_works_through_trait_object() {
-        // Arrange
-        let mut c: Box<dyn ComponentLifecycle> = Box::new(Component::new());
-
-        // Act + Assert
-        assert!(!c.is_ready());
-        c.init().unwrap();
-        assert!(c.is_ready());
-        c.run().unwrap();
-        c.shutdown().unwrap();
-        assert!(!c.is_ready());
-    }
-
-    // ── ComponentRegistry ────────────────────────────────────────────────────
-
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    /// Test double that records lifecycle calls into a shared log.
-    struct RecordingComponent {
-        log: Rc<RefCell<Vec<String>>>,
-        tag: &'static str,
-        fail_init: bool,
-    }
-
-    impl RecordingComponent {
-        fn new(tag: &'static str, log: &Rc<RefCell<Vec<String>>>) -> Self {
-            Self {
-                log: log.clone(),
-                tag,
-                fail_init: false,
-            }
-        }
-        fn failing(tag: &'static str, log: &Rc<RefCell<Vec<String>>>) -> Self {
-            Self {
-                log: log.clone(),
-                tag,
-                fail_init: true,
-            }
-        }
-    }
-
-    impl ComponentLifecycle for RecordingComponent {
-        fn init(&mut self) -> ComponentResult<()> {
-            self.log.borrow_mut().push(format!("init:{}", self.tag));
-            if self.fail_init {
-                return Err(ComponentError::Unsupported("forced init failure"));
-            }
-            Ok(())
-        }
-        fn run(&self) -> ComponentResult<()> {
-            Ok(())
-        }
-        fn shutdown(&mut self) -> ComponentResult<()> {
-            self.log.borrow_mut().push(format!("shutdown:{}", self.tag));
-            Ok(())
-        }
-        fn is_ready(&self) -> bool {
-            true
-        }
-    }
-
-    #[test]
-    fn registry_inits_in_dependency_order() {
-        // Arrange — consumer registered BEFORE its dependency to prove
-        // ordering comes from declarations, not registration sequence.
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register(
-            "consumer",
-            &["provider"],
-            RecordingComponent::new("consumer", &log),
-        )
-        .unwrap();
-        reg.register("provider", &[], RecordingComponent::new("provider", &log))
-            .unwrap();
-
-        // Act
-        reg.init_all().unwrap();
-
-        // Assert
-        assert_eq!(
-            *log.borrow(),
-            vec!["init:provider".to_string(), "init:consumer".to_string()]
-        );
-    }
-
-    #[test]
-    fn registry_shutdown_runs_in_reverse_order() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("a", &[], RecordingComponent::new("a", &log))
-            .unwrap();
-        reg.register("b", &["a"], RecordingComponent::new("b", &log))
-            .unwrap();
-        reg.init_all().unwrap();
-        log.borrow_mut().clear();
-
-        // Act
-        reg.shutdown_all().unwrap();
-
-        // Assert — b depends on a, so b shuts down first
-        assert_eq!(
-            *log.borrow(),
-            vec!["shutdown:b".to_string(), "shutdown:a".to_string()]
-        );
-    }
-
-    #[test]
-    fn registry_rejects_missing_dependency() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("app", &["ghost"], RecordingComponent::new("app", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::MissingDependency { .. })));
-    }
-
-    #[test]
-    fn registry_rejects_dependency_cycle() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("x", &["y"], RecordingComponent::new("x", &log))
-            .unwrap();
-        reg.register("y", &["x"], RecordingComponent::new("y", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::DependencyCycle(_))));
-    }
-
-    #[test]
-    fn registry_rejects_duplicate_names() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("dup", &[], RecordingComponent::new("dup", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.register("dup", &[], RecordingComponent::new("dup2", &log));
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::Duplicate(_))));
-    }
-
-    #[test]
-    fn registry_rolls_back_partial_init_on_failure() {
-        // Arrange — provider inits fine, consumer fails: provider must be
-        // shut down so the fleet is not left half-ready.
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("provider", &[], RecordingComponent::new("provider", &log))
-            .unwrap();
-        reg.register(
-            "consumer",
-            &["provider"],
-            RecordingComponent::failing("consumer", &log),
-        )
-        .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(res.is_err());
-        assert_eq!(
-            *log.borrow(),
-            vec![
-                "init:provider".to_string(),
-                "init:consumer".to_string(),
-                "shutdown:provider".to_string(),
-            ]
-        );
-    }
+    Ok(info)
 }

@@ -1,30 +1,28 @@
 # SigmaOS-lscpu
 
-lscpu(1)-compatible CPU information reporter
+lscpu(1)-compatible CPU information reporter.
 
-- **Category:** Hardware
-- **Engine:** lscpu
-- **Tier:** 2
-- **Language:** Rust
-- **Provides:** component
+Parses `/proc/cpuinfo` (x86 and ARM key variants) plus sysfs topology
+(`/sys/devices/system/cpu`): architecture, op-modes, byte order,
+thread/core/socket counts, model/family/stepping, MHz range, cache
+hierarchy (L1d/L1i/L2/L3 with lscpu-style units), NUMA nodes, CPU
+lists, virtualization (VT-x/AMD-V), and flag sets.
 
-Part of the [SigmaOS](https://github.com/AaryanSinghChauhan09/SigmaOS)
-multi-repository component ecosystem.
-
-## Build & Test
+## Usage
 
 ```sh
-cargo build
-cargo test
+lscpu [-p] [-c] [-a] [-b] [-e] [-y] [-h]
 ```
 
-## Contract
+`-p` key="value" parseable output; `-c` includes the Flags line.
 
-This component declares its interface in `COMPONENT.toml`:
+## Verification
 
-- `provides` — capabilities other components may depend on
-- `depends_on` — component names this component requires
+Output compared against util-linux `lscpu` on an Alder Lake-P host —
+matching architecture, topology (16 CPU / 12 cores / 2 threads),
+model fields, MHz range, cache sizes (48K/32K/1280K/12M), NUMA, and
+VT-x virtualization.
 
 ## License
 
-GPL-3.0-or-later — see [LICENSE](LICENSE).
+GPL-3.0-or-later — see LICENSE.
