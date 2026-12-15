@@ -79,7 +79,10 @@ pub struct CpuInfo {
 }
 
 fn read_trim(path: &Path) -> Option<String> {
-    fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn read_u64(path: &Path) -> Option<u64> {
@@ -215,13 +218,19 @@ pub fn parse_cpuinfo(text: &str) -> CpuInfo {
     info.sockets = sockets.len().max(1);
     // cores per socket: cpuinfo "cpu cores" field, else distinct core ids
     info.cores_per_socket = cpu_cores_field.iter().max().copied().unwrap_or_else(|| {
-        if !core_pairs.is_empty() { core_pairs.len() / info.sockets.max(1) } else { 0 }
+        if !core_pairs.is_empty() {
+            core_pairs.len() / info.sockets.max(1)
+        } else {
+            0
+        }
     });
     // threads per core = ceil(threads-per-socket / cores-per-socket)
     let tps = threads_per_core.iter().max().copied().unwrap_or(info.cpus);
     info.threads_per_core = if info.cores_per_socket > 0 {
         (tps + info.cores_per_socket - 1) / info.cores_per_socket
-    } else { 1 };
+    } else {
+        1
+    };
     info.online_cpus = info.cpus;
     let _ = numa_sockets;
     info
@@ -231,22 +240,28 @@ pub fn parse_cpuinfo(text: &str) -> CpuInfo {
 pub fn enrich_sysfs(info: &mut CpuInfo, sys_cpu: &Path) {
     // online/offline
     if let Some(online) = read_trim(&sys_cpu.join("online")) {
-        info.online_cpus = online.split(',').map(|r| {
-            if let Some((a, b)) = r.split_once('-') {
-                b.parse::<usize>().unwrap_or(0) - a.parse::<usize>().unwrap_or(0) + 1
-            } else {
-                1
-            }
-        }).sum();
+        info.online_cpus = online
+            .split(',')
+            .map(|r| {
+                if let Some((a, b)) = r.split_once('-') {
+                    b.parse::<usize>().unwrap_or(0) - a.parse::<usize>().unwrap_or(0) + 1
+                } else {
+                    1
+                }
+            })
+            .sum();
     }
     // NUMA nodes
     let possible = sys_cpu.join("possible");
     if possible.exists() {
         if let Ok(rd) = fs::read_dir(sys_cpu) {
-            let nodes: BTreeSet<String> = rd.flatten()
+            let nodes: BTreeSet<String> = rd
+                .flatten()
                 .filter_map(|e| {
                     let n = e.file_name().to_string_lossy().to_string();
-                    n.strip_prefix("node").and_then(|s| s.parse::<u32>().ok()).map(|_| n)
+                    n.strip_prefix("node")
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .map(|_| n)
                 })
                 .collect();
             info.numa_nodes = nodes.len().max(1);
@@ -267,9 +282,15 @@ pub fn enrich_sysfs(info: &mut CpuInfo, sys_cpu: &Path) {
     // caches: /sys/devices/system/cpu/cpu0/cache/index{0,1,2,3}
     for i in 0..4 {
         let base = sys_cpu.join(format!("cpu0/cache/index{i}"));
-        let level = read_trim(&base.join("level")).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        let level = read_trim(&base.join("level"))
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
         let size_s = read_trim(&base.join("size")).unwrap_or_default();
-        let (num, suffix) = size_s.split_at(size_s.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(size_s.len()));
+        let (num, suffix) = size_s.split_at(
+            size_s
+                .find(|c: char| !c.is_ascii_digit() && c != '.')
+                .unwrap_or(size_s.len()),
+        );
         let num: f64 = num.parse().unwrap_or(0.0);
         let kb = match suffix {
             "K" | "KiB" => num as u64,
@@ -284,14 +305,20 @@ pub fn enrich_sysfs(info: &mut CpuInfo, sys_cpu: &Path) {
             (kb, false)
         };
         let field = match level {
-            1 if read_trim(&base.join("type")).as_deref() == Some("Data") => Some(&mut info.l1d_cache),
+            1 if read_trim(&base.join("type")).as_deref() == Some("Data") => {
+                Some(&mut info.l1d_cache)
+            }
             1 => Some(&mut info.l1i_cache),
             2 => Some(&mut info.l2_cache),
             3 => Some(&mut info.l3_cache),
             _ => None,
         };
         if let Some(slot) = field {
-            *slot = if is_m { format!("{disp}M") } else { format!("{disp}K") };
+            *slot = if is_m {
+                format!("{disp}M")
+            } else {
+                format!("{disp}K")
+            };
         }
         let _ = i;
     }
@@ -328,7 +355,11 @@ pub fn scan(cpuinfo_path: &Path, sys_cpu: &Path) -> ComponentResult<CpuInfo> {
     enrich_sysfs(&mut info, sys_cpu);
     // byte order / op modes heuristics from flags
     if info.flags.contains("vmx") || info.flags.contains("svm") {
-        info.virtualization = if info.virtualization.is_empty() { "VT-x".into() } else { info.virtualization };
+        info.virtualization = if info.virtualization.is_empty() {
+            "VT-x".into()
+        } else {
+            info.virtualization
+        };
     }
     Ok(info)
 }

@@ -25,12 +25,21 @@ fn main() -> ExitCode {
     let mut caches = false;
     for a in env::args().skip(1) {
         match a.as_str() {
-            "-h" | "--help" => { print!("{USAGE}"); return ExitCode::SUCCESS; }
-            "-V" | "--version" => { println!("lscpu 0.1.0 (SigmaOS)"); return ExitCode::SUCCESS; }
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            "-V" | "--version" => {
+                println!("lscpu 0.1.0 (SigmaOS)");
+                return ExitCode::SUCCESS;
+            }
             "-p" | "--parse" => parseable = true,
             "-c" | "--caches" => caches = true,
             "-a" | "--all" | "-b" | "--bytes" | "-e" | "--extended" | "-y" | "--yaml" => {}
-            _ if a.starts_with('-') => { eprintln!("lscpu: invalid option: {a}"); return ExitCode::from(1); }
+            _ if a.starts_with('-') => {
+                eprintln!("lscpu: invalid option: {a}");
+                return ExitCode::from(1);
+            }
             _ => {}
         }
     }
@@ -38,7 +47,10 @@ fn main() -> ExitCode {
     let sys_cpu = PathBuf::from("/sys/devices/system/cpu");
     let info = match scan(&cpuinfo, &sys_cpu) {
         Ok(i) => i,
-        Err(e) => { eprintln!("lscpu: {e}"); return ExitCode::from(1); }
+        Err(e) => {
+            eprintln!("lscpu: {e}");
+            return ExitCode::from(1);
+        }
     };
     if parseable {
         println!("Architecture: \"{}\"", info.architecture);
@@ -64,7 +76,10 @@ fn main() -> ExitCode {
     row!("Core(s) per socket", info.cores_per_socket.to_string());
     row!("Socket(s)", info.sockets.to_string());
     out.push_str(&format!("CPU(s): {}\n", info.online_cpus));
-    out.push_str(&format!("On-line CPU(s) list: 0-{}\n", info.online_cpus.saturating_sub(1)));
+    out.push_str(&format!(
+        "On-line CPU(s) list: 0-{}\n",
+        info.online_cpus.saturating_sub(1)
+    ));
     row!("Model name", info.model_name);
     row!("CPU family", info.model_family);
     row!("Model", info.model);
@@ -85,7 +100,14 @@ fn main() -> ExitCode {
     if caches && !info.flags.is_empty() {
         let mut flags: Vec<&String> = info.flags.iter().collect();
         flags.sort();
-        out.push_str(&format!("Flags: {}\n", flags.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")));
+        out.push_str(&format!(
+            "Flags: {}\n",
+            flags
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
     }
     if !info.vulnerabilities.is_empty() {
         out.push_str("Vulnerabilities:\n");
