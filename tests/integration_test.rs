@@ -54,7 +54,7 @@ power management:
     assert_eq!(info.sockets, 1);
     assert_eq!(info.cores_per_socket, 8);
     assert_eq!(info.threads_per_core, 2); // ceil(16/8)
-    assert!(info.flags.contains("vmx") == false);
+    assert!(!info.flags.contains("vmx"));
     assert!(info.flags.contains("avx2"));
     assert!(info.mhz.starts_with("2400"));
 }

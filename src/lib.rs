@@ -44,7 +44,9 @@ pub struct CpuInfo {
     pub model_name: String,
     /// Model family / model / stepping.
     pub model_family: String,
+    /// Model number.
     pub model: String,
+    /// Stepping.
     pub stepping: String,
     /// CPU MHz (max observed).
     pub mhz: String,
@@ -52,8 +54,11 @@ pub struct CpuInfo {
     pub scaling_mhz: String,
     /// Cache sizes.
     pub l1d_cache: String,
+    /// L1i cache size.
     pub l1i_cache: String,
+    /// L2 cache size.
     pub l2_cache: String,
+    /// L3 cache size.
     pub l3_cache: String,
     /// NUMA node count.
     pub numa_nodes: usize,
@@ -67,6 +72,7 @@ pub struct CpuInfo {
     pub threads_per_core: usize,
     /// CPU max/min MHz.
     pub cpu_max_mhz: String,
+    /// CPU min MHz.
     pub cpu_min_mhz: String,
     /// Vulnerabilities list.
     pub vulnerabilities: Vec<String>,
@@ -118,7 +124,7 @@ pub fn parse_cpuinfo(text: &str) -> CpuInfo {
     let mut threads_per_core = BTreeSet::new();
     let mut models = BTreeSet::new();
     let mut families = BTreeSet::new();
-    let mut numa_sockets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let numa_sockets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for b in &blocks {
         let processor = b.get("processor").cloned().unwrap_or_default();
         if let Some(v) = b.get("model name").or_else(|| b.get("Model")) {
@@ -227,7 +233,7 @@ pub fn parse_cpuinfo(text: &str) -> CpuInfo {
     // threads per core = ceil(threads-per-socket / cores-per-socket)
     let tps = threads_per_core.iter().max().copied().unwrap_or(info.cpus);
     info.threads_per_core = if info.cores_per_socket > 0 {
-        (tps + info.cores_per_socket - 1) / info.cores_per_socket
+        tps.div_ceil(info.cores_per_socket)
     } else {
         1
     };
