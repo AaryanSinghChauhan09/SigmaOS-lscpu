@@ -18,3 +18,7 @@ cargo fmt --check
 - Component manifest: `COMPONENT.toml`. Interconnect: `tools-sigmaos.sh`.
 - NO DEMO & NO STUB — real working code only.
 - Fidelity target: output parity with util-linux `lscpu`.
+
+## Repository Skill
+
+- Read `.agents/skills/sigmaos-lscpu-maintenance/SKILL.md` before changing code, tests, manifests, or documentation.
