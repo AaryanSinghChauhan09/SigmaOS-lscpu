@@ -1,6 +1,6 @@
 ---
 name: sigmaos-lscpu-maintenance
-description: Maintain SigmaOS-lscpu (system): lscpu(1)-compatible CPU information reporter
+description: "Maintain SigmaOS-lscpu (system): lscpu(1)-compatible CPU information reporter"
 ---
 
 # SigmaOS-lscpu Maintenance & Parity Skill
