@@ -8,7 +8,7 @@ description = "lscpu(1)-compatible CPU information reporter"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["lscpu", "sigmaos-lscpu"]
 depends_on = []
 
 [maturity]
