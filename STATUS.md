@@ -15,7 +15,7 @@
 
 ## Contract
 
-- Provides:  component
+- Provides:  `lscpu`, `sigmaos-lscpu`
 - Depends on:  
 - Interconnect hook: `tools-sigmaos.sh`
 
