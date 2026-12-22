@@ -6,7 +6,7 @@ lscpu(1)-compatible CPU information reporter
 
 SigmaOS-lscpu is a SigmaOS component. **Language:** rust · **Tier:** 2 · **Stability:** stable
 
-**Provides:** `component`
+**Provides:** `lscpu`, `sigmaos-lscpu`
 
 **Depends on:** (none)
 
