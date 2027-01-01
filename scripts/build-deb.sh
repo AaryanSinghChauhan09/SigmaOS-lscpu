@@ -89,7 +89,7 @@ Section: utils
 Priority: optional
 Depends: libc6
 Description: lscpu(1)-compatible CPU information reporter
- lscpu(1)-compatible CPU information reporter
+ SigmaOS component: lscpu(1)-compatible CPU information reporter
 CTL
 
 PKG_DESC="$(sed -n 's/^Description: //p' "${STAGE}/DEBIAN/control" | head -1)"
