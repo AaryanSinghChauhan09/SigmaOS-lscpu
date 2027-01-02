@@ -1,6 +1,7 @@
 ## SigmaOS-lscpu
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-lscpu — Development Plan
 - [lscpu_Wiki](lscpu_Wiki.md) — SigmaOS-lscpu Component Wiki
 
 ## Fleet
