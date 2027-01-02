@@ -1,0 +1,1 @@
+**SigmaOS-lscpu** · [Repository](https://github.com/AaryanSinghChauhan09/SigmaOS-lscpu) · [Issues](https://github.com/AaryanSinghChauhan09/SigmaOS-lscpu/issues) · [SigmaOS Wiki](https://github.com/AaryanSinghChauhan09/SigmaOS/wiki)
