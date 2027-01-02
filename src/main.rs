@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! lscpu — CPU information reporter.
 
 use sigmaos_lscpu::scan;
